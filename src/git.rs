@@ -378,11 +378,32 @@ pub async fn range_changes(dir: &Path, base: &str, head: &str) -> Result<LocalCh
     diff(Path::new(&root), None, commit_sha(base)?, Some(&head), None).await
 }
 
-/// The base of a branch the remote does not have yet: its merge-base with
-/// `remote`'s default branch.
+/// The base of a branch the remote does not have yet: the one commit a
+/// `remote` tracking branch has that the branch's new commits build on, so a
+/// branch stacked on another pushed branch uploads only its own commits.
+/// Commits that build on several such commits, such as a merge of the
+/// default branch, use the merge-base with `remote`'s default branch.
 pub async fn new_branch_base(dir: &Path, remote: &str, head: &str) -> Result<String, GitError> {
+    let head = commit_sha(head)?;
+    let tracking = format!("refs/remotes/{remote}/");
+    // Without a tracking branch, the walk below would list the whole history.
+    if !line_in(dir, &["for-each-ref", "--count=1", &tracking])
+        .await?
+        .is_empty()
+    {
+        let remotes = format!("--remotes={remote}");
+        let listed = line_in(dir, &["rev-list", "--boundary", &head, "--not", &remotes]).await?;
+        if listed.is_empty() {
+            // The remote already has every commit, so the push adds no change.
+            return Ok(head);
+        }
+        let mut boundary = listed.lines().filter_map(|line| line.strip_prefix('-'));
+        if let (Some(base), None) = (boundary.next(), boundary.next()) {
+            return commit_sha(base);
+        }
+    }
     let default = format!("refs/remotes/{remote}/HEAD");
-    merge_base(dir, remote, &commit_sha(head)?, &[default.as_str()]).await
+    merge_base(dir, remote, &head, &[default.as_str()]).await
 }
 
 /// The patch from `base_commit_sha` to `head`, or to `index` when `head` is
