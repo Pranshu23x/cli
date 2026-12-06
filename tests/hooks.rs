@@ -740,6 +740,76 @@ async fn each_pushed_branch_is_reviewed_against_the_commit_the_remote_has() {
     );
 }
 
+/// A new branch stacked on a branch the remote already has is reviewed
+/// against that branch's tip, so its commits are not uploaded again.
+#[tokio::test]
+async fn a_new_branch_is_reviewed_against_the_newest_commit_the_remote_has() {
+    let checkout = Checkout::new().await;
+    let uploads = Uploads::default();
+    let origin = serve(uploads.clone(), "SERIOUS", false).await;
+    let first = checkout
+        .commit("orders.rs", "fn main() { first() }\n")
+        .await;
+    checkout
+        .git(&["update-ref", "refs/remotes/origin/feature-a", &first])
+        .await;
+    let head = checkout.commit("billing.rs", "fn bill() {}\n").await;
+    let zero = "0".repeat(40);
+    let input = format!("refs/heads/feature-b {head} refs/heads/feature-b {zero}\n");
+    let output = checkout
+        .proofline(
+            &origin,
+            &[
+                "hook",
+                "run",
+                "pre-push",
+                "origin",
+                "https://github.com/acme/web.git",
+            ],
+            &input,
+        )
+        .await;
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let uploads = uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1, "{}", stderr(&output));
+    assert_eq!(uploads[0]["base_commit_sha"], first.as_str());
+    let patch = uploads[0]["patch"].as_str().unwrap();
+    assert!(patch.contains("billing.rs"), "{patch}");
+    assert!(!patch.contains("orders.rs"), "{patch}");
+}
+
+/// A remote added with `git remote add` has no `HEAD`; the first push of a
+/// new branch still finds the commit it builds on.
+#[tokio::test]
+async fn a_new_branch_is_reviewed_when_the_remote_has_no_default_branch() {
+    let checkout = Checkout::new().await;
+    checkout
+        .git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"])
+        .await;
+    let uploads = Uploads::default();
+    let origin = serve(uploads.clone(), "SERIOUS", false).await;
+    let head = checkout.commit("orders.rs", "fn main() { new() }\n").await;
+    let zero = "0".repeat(40);
+    let input = format!("refs/heads/feature {head} refs/heads/feature {zero}\n");
+    let output = checkout
+        .proofline(
+            &origin,
+            &[
+                "hook",
+                "run",
+                "pre-push",
+                "origin",
+                "https://github.com/acme/web.git",
+            ],
+            &input,
+        )
+        .await;
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let uploads = uploads.lock().unwrap();
+    assert_eq!(uploads.len(), 1, "{}", stderr(&output));
+    assert_eq!(uploads[0]["base_commit_sha"], checkout.base.as_str());
+}
+
 /// Real pushes through the installed hook: the destination ref, not the
 /// source, says whether a line is a branch to review or a tag to skip.
 #[tokio::test]
