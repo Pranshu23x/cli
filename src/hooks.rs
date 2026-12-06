@@ -444,7 +444,10 @@ pub(crate) async fn run(
     // repository even when the push goes to a URL rather than a remote.
     let remote = args.first().map_or("origin", String::as_str);
     let repository = RepositoryArgs {
-        repo: args.get(1).filter(|url| url.contains(':')).cloned(),
+        repo: args
+            .get(1)
+            .filter(|url| names_hosted_repository(url))
+            .cloned(),
         source_provider,
         remote: remote.to_owned(),
     };
@@ -476,6 +479,13 @@ pub(crate) async fn run(
         reports.push((subject.label, report));
     }
     Ok(conclude(hook, &settings, &reports, skipped))
+}
+
+/// Whether a pushed-to URL names a hosted repository. A local path, such as
+/// `/srv/web.git` or `C:\repos\web.git` on Windows, does not, so the remote's
+/// own URL names the repository instead.
+fn names_hosted_repository(url: &str) -> bool {
+    git::RemoteRepository::parse(url).is_some()
 }
 
 /// The changes, once they are known to need a review and pass the local
@@ -684,6 +694,26 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn only_a_hosted_push_url_names_the_repository() {
+        for url in [
+            "https://github.com/acme/web.git",
+            "git@github.com:acme/web.git",
+            "ssh://git@github.example.com:2222/acme/web",
+        ] {
+            assert!(names_hosted_repository(url), "{url}");
+        }
+        for url in [
+            "/srv/web.git",
+            r"C:\Users\dev\remote.git",
+            "C:/Users/dev/remote.git",
+            "file:///srv/web.git",
+            "../web.git",
+        ] {
+            assert!(!names_hosted_repository(url), "{url}");
+        }
+    }
 
     fn finding(severity: &str, lifecycle_state: &str) -> Value {
         json!({
